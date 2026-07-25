@@ -1,112 +1,149 @@
-# Contract Automation System
+# 📑 Autonomous Clinical Trial Agreement (CTA) Automation Engine
 
-> Clinical site contract renewal automation with **Human-in-the-Loop (HITL) governance** using **FastAPI + LangGraph**.
->
-> **Current: Milestone 1** — End-to-end workflow with HITL interrupts, document generation, and checkpointing.
+An enterprise-grade, event-driven contract lifecycle management platform built to automate clinical site contract renewals, multi-tier Human-in-the-Loop (HITL) governance, and audit compliance for life sciences organizations.
 
-## The Problem
+---
 
-Large pharma companies manage hundreds of clinical site contracts (CTAs) across global sites. When contracts expire, the manual renewal process is slow, error-prone, and unauditable.
+## 🚀 Key Features
 
-## The Solution (Milestone 1)
+* **Proactive Expiry Intelligence**: Automatically scans portfolio-wide Clinical Trial Agreements (CTAs) against therapeutic-area-specific alert windows.
+* **Multi-Tier HITL Approval Gates**:
+  * **Gate 1 (Site Manager Action Center)**: Handles contract deferrals, rework rejections, or renewal escalations.
+  * **Gate 2 (Legal Counsel Approval Center)**: Final legal audit, clause compliance validation, and execution.
+* **Concurrency-Safe SQLite Architecture**: Configured with Write-Ahead Logging (`WAL` mode) and explicit busy timeouts to handle concurrent Streamlit thread writes and LangGraph checkpoint states without database lock collisions.
+* **Immutable Audit Trail**: Captures every decision, timestamp, actor, and rationale across both parent contract IDs and generated renewal IDs (`REN-*`).
+* **Interactive Operations Dashboard**: Full visibility into contract states, status filtering, and renewal cross-referencing.
 
-An agentic workflow that:
-1. **Monitors** contract expiration dates daily
-2. **Alerts** site managers 30 days before expiry
-3. **Captures** manager decision (defer 7 days or approve renewal)
-4. **Generates** renewal contracts (date-only change, all clauses preserved)
-5. **Routes** to legal review with HITL approval gate
-6. **Uploads** approved renewals to Salesforce (stub)
+---
 
-## Architecture
-
-![Architecture Diagram](architecture_diagram.png)
+## 🏗️ System Architecture & Workflow
 
 ```
-Daily Cron → FastAPI /scan → LangGraph Workflow → HITL #1 (Manager) → HITL #2 (Legal) → Salesforce Upload
+[Contract DB] ──(Expiry Scan)──► [Manager HITL Gate #1]
+│
+┌──────────────────┼──────────────────┐
+▼                  ▼                  ▼
+[Defer 7 Days]    [Reject Rework]    [Manager Approve]
+│
+▼
+[Legal HITL Gate #2]
+│
+┌──────────┴──────────┐
+▼                     ▼
+[Legal Reject]      [Execute & Complete]
 ```
 
-## Tech Stack (Milestone 1)
+### State Transition Matrix
 
-| Layer | Technology | Purpose |
-|-------|-----------|---------|
-| **API** | FastAPI + Uvicorn | HTTP endpoints for cron triggers and human actions |
-| **Workflow Engine** | LangGraph v0.1.19 | State machine with native `interrupt()` for HITL |
-| **State Persistence** | SQLite (`checkpoints.db`) | Survives server restarts between human actions |
-| **Data** | SQLite (`contracts.db`) | Portfolio-friendly; production abstraction in Milestone 3 |
-| **Documents** | python-docx + Jinja2 | Template-based contract generation |
-| **Email** | Console output (portfolio) | Production: AWS SES / SendGrid (Milestone 3) |
+| Previous Status | Trigger / Action | New Status | Logged Target ID |
+| :--- | :--- | :--- | :--- |
+| `Active` / `EXPIRING_SOON` | Manager Defers | `DEFERRED` | `contract_id` |
+| `Active` / `EXPIRING_SOON` | Manager Rejects | `REVIEW_REJECTED` | `contract_id` |
+| `Active` / `EXPIRING_SOON` | Manager Approves | `PENDING_LEGAL_APPROVAL` | `contract_id` & `REN-id` |
+| `PENDING_LEGAL_APPROVAL` | Legal Rejects | `REVIEW_REJECTED` | `REN-id` |
+| `PENDING_LEGAL_APPROVAL` | Legal Approves | `COMPLETED` | `REN-id` |
 
-## Workflow States
+---
 
+## 📂 Project Structure
+
+```text
+Contract-Automation/
+├── app.py                      # Streamlit Multi-Page Operations Dashboard
+├── main.py                     # Core Entrypoint / Orchestrator Script
+├── reset_db.py                 # Database Schema Initialization & Reset Tool
+├── requirements.txt            # Python Dependencies
+├── architecture_diagram.png    # System Architecture Diagram
+├── config/
+│   └── contracts_config.yaml   # Expiry windows & therapeutic area rules
+├── scripts/
+│   ├── reset.py                # Database reset utility
+│   ├── schema.sql              # Core DDL definitions
+│   └── seed_contracts.py       # Synthetic CTA generator
+├── src/
+│   ├── __init__.py
+│   ├── config_loader.py        # YAML configuration parser
+│   ├── config_manager.py       # System rules & governance parameters
+│   ├── contract_generator.py   # Document generation logic
+│   ├── database.py             # Thread-Isolated Context-Managed DB Abstraction
+│   ├── email_service.py        # Notification dispatch module
+│   ├── integrations.py         # Downstream CRM/ERP sync stubs
+│   └── workflow.py             # LangGraph Orchestration & State Machine Logic
+└── tests/
+    └── test_workflow.py        # Automated workflow test suite
 ```
-Active → alert_sent → [deferred | approved] → renewal_generated → review_pending → [completed | review_rejected]
-```
 
-| State | Meaning |
-|-------|---------|
-| `Active` | Contract in force, being monitored |
-| `Deferred` | Manager chose to wait — skipped for 7 days |
-| `Actioned` | Manager approved — renewal initiated |
-| `Pending_Renewal` | Renewal generated, awaiting legal review |
-| `Completed` | Legal approved, uploaded to Salesforce |
-| `review_rejected` | Legal rejected — manager notified for revision |
+---
 
-## HITL Interrupts
+## 🛠️ Setup and Installation
 
-### Interrupt #1: Manager Decision
-- **Trigger**: Contract expires within 30 days
-- **Action**: Console email with DEFER or APPROVE options
-- **Resume**: `curl /action?contract_id=...&action=approve`
-- **State**: Saved to `checkpoints.db` via `SqliteSaver`
+### 1. Prerequisites
 
-### Interrupt #2: Legal Review
-- **Trigger**: Renewal contract generated
-- **Action**: Console email to legal with generated document
-- **Resume**: `curl /review?renewal_id=...&action=approve`
-- **Branch**: Approval → upload stub. Rejection → notify manager.
+* Python 3.10+
+* Git
 
-## Quick Start
+### 2. Environment Setup
+
+Clone the repository and install dependencies:
 
 ```bash
+git clone https://github.com/naran36usa-pixel/Contract-Automation.git
+cd Contract-Automation
+
+# Create virtual environment
+python -m venv venv
+
+# Activate virtual environment
+# Windows (PowerShell):
+.env\Scripts\Activate.ps1
+# Mac/Linux:
+source venv/bin/activate
+
+# Install dependencies
 pip install -r requirements.txt
-python main.py
 ```
 
-See [TESTING.md](TESTING.md) for complete verification steps including the **kill-and-resume checkpointing test**.
+---
 
-## Project Structure
+## 🚦 Quick Start Guide
 
-```
-contract_automation/
-├── config.py                    # Configuration & business rules
-├── database.py                  # SQLite data layer
-├── email_service.py             # Email templates (console output)
-├── contract_generator.py        # Word doc generation from template
-├── workflow.py                  # LangGraph v0.1.19 state machine with HITL
-├── main.py                      # FastAPI application
-├── test_workflow.py             # Standalone test (no LangGraph needed)
-├── CTA_Template_v2.1.docx       # Contract template with placeholders
-├── contracts.db                 # 50 synthetic contracts
-├── architecture_diagram.png     # Visual architecture reference
-├── README.md                    # This file
-├── TESTING.md                   # Milestone 1 verification guide
-└── requirements.txt             # Python dependencies
+### Step 1: Initialize & Seed Database
+
+Reset and seed the database with synthetic clinical site contracts:
+
+```bash
+python reset_db.py
 ```
 
-## Milestone Roadmap
+### Step 2: Run Operations Dashboard
 
-| Milestone | Scope | Status |
-|-----------|-------|--------|
-| **1** | End-to-end workflow: HITL, document generation, checkpointing | **In Progress** |
-| **2** | Metadata-driven configuration, template repository | Planned |
-| **3** | Production concerns: security, logging, monitoring, retries | Planned |
-| **4** | Documentation polish: sequence diagrams, API docs, deployment | Planned |
+Launch the Streamlit interface:
 
-## Interview Talking Points
+```bash
+streamlit run app.py
+```
 
-> *"I built an agentic contract renewal system using LangGraph's native interrupt/resume for human-in-the-loop governance. The workflow has two approval gates — site manager and legal reviewer — with SQLite checkpointing so state persists between human actions, even across server restarts. FastAPI handles the stateless HTTP surface while LangGraph owns the lifecycle logic. Milestone 1 proves the core workflow; Milestones 2–4 add metadata-driven configuration, production observability, and security."*
+---
 
-## License
+## 🛡️ Database Concurrency Architecture
 
-MIT — Portfolio project.
+To support concurrent read/write streams under high-frequency UI interactions, the database module utilizes SQLite's WAL Mode and connection-level timeouts:
+
+```python
+@contextmanager
+def get_db_connection():
+    conn = sqlite3.connect("contracts.db", timeout=60.0, check_same_thread=False, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA busy_timeout=60000;")
+    try:
+        yield conn
+    finally:
+        conn.close()
+```
+
+---
+
+## 📄 License
+
+Distributed under the MIT License. See LICENSE for more information.
