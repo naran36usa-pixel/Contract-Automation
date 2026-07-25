@@ -1,0 +1,38 @@
+# ==========================================
+# Python Environment, Cache & Artifacts
+# ==========================================
+venv/
+.venv/
+env/
+.env
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+.coverage
+htmlcov/
+
+# ==========================================
+# Database & Runtime Checkpoint Files
+# ==========================================
+# Exclude all SQLite database binaries, WAL logs, and SHM locks
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+checkpoints/
+
+# ==========================================
+# Streamlit & UI Runtime Cache
+# ==========================================
+.streamlit/
+
+# ==========================================
+# IDE & System Metadata
+# ==========================================
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

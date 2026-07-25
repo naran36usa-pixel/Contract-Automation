@@ -1,0 +1,28 @@
+version: "1.0"
+
+default_rules:
+  auto_escalation_days: 14
+
+contract_types:
+  CTA:
+    template_name: "templates/CTA_Template_v2.1.docx"
+    alert_window_days: 30
+    default_defer_days: 7
+    default_renewal_days: 365
+    requires_financial_approval: true
+
+  CDA:
+    template_name: "templates/CDA_Template_v1.0.docx"
+    alert_window_days: 60
+    default_defer_days: 3
+    default_renewal_days: 180
+    requires_financial_approval: false
+
+routing_rules:
+  therapeutic_area_reviewers:
+    Oncology: "oncology.legal@pharma.com"
+    Cardiology: "cardiology.legal@pharma.com"
+    General: "legal.team@pharma.com"
+
+  approval_thresholds:
+    high_value_usd: 100000
