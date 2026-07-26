@@ -1,15 +1,18 @@
 # 📑 Autonomous Clinical Trial Agreement (CTA) Automation Engine
 
-An enterprise-grade, event-driven contract lifecycle management platform built to automate clinical site contract renewals, multi-tier Human-in-the-Loop (HITL) governance, and audit compliance for life sciences organizations.
+A governed contract lifecycle management prototype demonstrating enterprise workflow orchestration patterns — automated expiry detection, multi-tier Human-in-the-Loop (HITL) approval gates, and audit compliance — built for life sciences clinical site contract renewals using LangGraph.
+
+**Scope note:** This is a governed workflow orchestration engine — state machine logic, config-driven business rules, and human-in-the-loop approval gates. It does not currently include AI/LLM-based contract analysis, clause extraction, or semantic search. Those are potential future directions, not current capabilities.
 
 ---
 
 ## 🚀 Key Features
 
-* **Proactive Expiry Intelligence**: Automatically scans portfolio-wide Clinical Trial Agreements (CTAs) against therapeutic-area-specific alert windows.
+* **Proactive Expiry Detection**: Automatically scans portfolio-wide Clinical Trial Agreements (CTAs) and Confidentiality Disclosure Agreements (CDAs) against therapeutic-area-specific alert windows, configured per contract type.
 * **Multi-Tier HITL Approval Gates**:
   * **Gate 1 (Site Manager Action Center)**: Handles contract deferrals, rework rejections, or renewal escalations.
   * **Gate 2 (Legal Counsel Approval Center)**: Final legal audit, clause compliance validation, and execution.
+* **Config-Driven Extensibility**: Adding a new contract type (e.g., MSA, NDA) requires only a new entry in `contracts_config.yaml` — no changes to workflow, database, or routing logic.
 * **Concurrency-Safe SQLite Architecture**: Configured with Write-Ahead Logging (`WAL` mode) and explicit busy timeouts to handle concurrent Streamlit thread writes and LangGraph checkpoint states without database lock collisions.
 * **Immutable Audit Trail**: Captures every decision, timestamp, actor, and rationale across both parent contract IDs and generated renewal IDs (`REN-*`).
 * **Interactive Operations Dashboard**: Full visibility into contract states, status filtering, and renewal cross-referencing.
@@ -45,6 +48,35 @@ An enterprise-grade, event-driven contract lifecycle management platform built t
 
 ---
 
+## ⚙️ Configuration-Driven Design
+
+Each contract type is defined declaratively in `config/contracts_config.yaml` — including alert windows, deferral rules, financial approval thresholds, and therapeutic-area-based legal routing:
+
+```yaml
+contract_types:
+  CTA:
+    template_name: "templates/CTA_Template_v2.1.docx"
+    alert_window_days: 30
+    default_defer_days: 7
+    requires_financial_approval: true
+
+  CDA:
+    template_name: "templates/CDA_Template_v1.0.docx"
+    alert_window_days: 60
+    default_defer_days: 3
+    requires_financial_approval: false
+
+routing_rules:
+  therapeutic_area_reviewers:
+    Oncology: "oncology.legal@pharma.com"
+    Cardiology: "cardiology.legal@pharma.com"
+    General: "legal.team@pharma.com"
+```
+
+Adding a new contract type is a configuration change, not a code change — the workflow engine, database layer, and routing logic remain untouched.
+
+---
+
 ## 📂 Project Structure
 
 ```text
@@ -52,25 +84,25 @@ Contract-Automation/
 ├── app.py                      # Streamlit Multi-Page Operations Dashboard
 ├── main.py                     # Core Entrypoint / Orchestrator Script
 ├── reset_db.py                 # Database Schema Initialization & Reset Tool
-├── requirements.txt            # Python Dependencies
-├── architecture_diagram.png    # System Architecture Diagram
+├── requirements.txt             # Python Dependencies
+├── architecture_diagram.png     # System Architecture Diagram
 ├── config/
-│   └── contracts_config.yaml   # Expiry windows & therapeutic area rules
+│   └── contracts_config.yaml    # Expiry windows & therapeutic area rules
 ├── scripts/
-│   ├── reset.py                # Database reset utility
-│   ├── schema.sql              # Core DDL definitions
-│   └── seed_contracts.py       # Synthetic CTA generator
+│   ├── reset.py                 # Database reset utility
+│   ├── schema.sql                # Core DDL definitions
+│   └── seed_contracts.py         # Synthetic CTA generator
 ├── src/
 │   ├── __init__.py
-│   ├── config_loader.py        # YAML configuration parser
-│   ├── config_manager.py       # System rules & governance parameters
-│   ├── contract_generator.py   # Document generation logic
-│   ├── database.py             # Thread-Isolated Context-Managed DB Abstraction
-│   ├── email_service.py        # Notification dispatch module
-│   ├── integrations.py         # Downstream CRM/ERP sync stubs
-│   └── workflow.py             # LangGraph Orchestration & State Machine Logic
+│   ├── config_loader.py          # YAML configuration parser
+│   ├── config_manager.py         # System rules & governance parameters
+│   ├── contract_generator.py     # Document generation logic
+│   ├── database.py               # Thread-Isolated Context-Managed DB Abstraction
+│   ├── email_service.py          # Notification dispatch module
+│   ├── integrations.py           # Downstream CRM/ERP sync stubs
+│   └── workflow.py               # LangGraph Orchestration & State Machine Logic
 └── tests/
-    └── test_workflow.py        # Automated workflow test suite
+    └── test_workflow.py          # Configuration and integration test suite
 ```
 
 ---
@@ -95,7 +127,7 @@ python -m venv venv
 
 # Activate virtual environment
 # Windows (PowerShell):
-.env\Scripts\Activate.ps1
+.\venv\Scripts\Activate.ps1
 # Mac/Linux:
 source venv/bin/activate
 
@@ -123,6 +155,14 @@ Launch the Streamlit interface:
 streamlit run app.py
 ```
 
+### Step 3: Run Tests
+
+Verify configuration loading, rule resolution, and database connectivity:
+
+```bash
+python tests/test_workflow.py
+```
+
 ---
 
 ## 🛡️ Database Concurrency Architecture
@@ -141,6 +181,19 @@ def get_db_connection():
     finally:
         conn.close()
 ```
+
+---
+
+## 🗺️ Roadmap
+
+### Milestone 1 ✅
+End-to-end HITL workflow, LangGraph checkpointing (verified via kill/resume test), document generation, immutable audit trail, Streamlit dashboard.
+
+### Milestone 2 ✅
+Config-driven contract type support (CTA, CDA), externalized business rules, therapeutic-area-based routing, dynamic financial approval thresholds.
+
+### Milestone 3 (Planned)
+Production hardening — structured logging, retry logic for failed notifications, error handling for malformed configs, basic monitoring/alerting on workflow failures.
 
 ---
 

@@ -1,319 +1,141 @@
-"""Contract Automation Hub — Operations Dashboard"""
-
-from datetime import datetime
-from pathlib import Path
-import sys
-import pandas as pd
 import streamlit as st
+import pandas as pd
+from datetime import datetime, timedelta
+from src.database import fetch_all_contracts, update_contract_status, log_action, create_renewal_record, get_db_connection
 
-sys.path.append(str(Path(__file__).parent))
+st.set_page_config(page_title="CTA Operations Dashboard", page_icon="📑", layout="wide")
 
-from src.config_manager import config
-from src.database import ContractDB, get_db_connection
-from src.workflow import app_workflow
+st.title("📑 Clinical Trial Agreement (CTA) Operations Dashboard")
+st.markdown("Enterprise Multi-Gate Governance: 30-Day Manager Scan, Legal Approval, Renewal Generation, and Deferral Limits.")
 
-st.set_page_config(
-    page_title="Contract Automation Engine", page_icon="📑", layout="wide"
-)
+contracts = fetch_all_contracts()
+if not contracts:
+    st.warning("No contracts found. Run `python reset_db.py`.")
+    st.stop()
 
-# Navigation Sidebar
-st.sidebar.title("📑 Navigation")
-page = st.sidebar.radio(
-    "Select View",
-    [
-        "1. Summary & Queue",
-        "2. Manager Expiry Scanner",
-        "3. Legal Approval Center",
-        "4. Audit Trail Log",
-    ],
-)
+df = pd.DataFrame(contracts)
 
+def fetch_audit_logs():
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM action_log ORDER BY action_at DESC;")
+        return [dict(row) for row in cursor.fetchall()]
 
-def run_query(query: str, params: tuple = ()):
-  with get_db_connection() as conn:
-    return pd.read_sql_query(query, conn, params=params)
+audit_df = pd.DataFrame(fetch_audit_logs())
 
+# Metrics
+now_str = datetime.utcnow().strftime("%Y-%m-%d")
+expiring_30_days = df[
+    (df["original_expiry_date"] <= (datetime.utcnow() + timedelta(days=30)).strftime("%Y-%m-%d")) & 
+    (df["status"].isin(["EXPIRING_SOON", "REVIEW_REJECTED"]))
+]
 
-# =========================================================
-# PAGE 1: SUMMARY & QUEUE
-# =========================================================
-if page == "1. Summary & Queue":
-  st.title("📊 Contract Summary & Queue")
+col1, col2, col3, col4 = st.columns(4)
+col1.metric("Total Contracts", len(df))
+col2.metric("Scan Window (Next 30 Days)", len(expiring_30_days))
+col3.metric("Pending Legal Review", len(df[df["status"] == "PENDING_LEGAL_APPROVAL"]))
+col4.metric("Active / Completed Portfolio", len(df[df["status"] == "ACTIVE"]))
 
-  queue_query = """
-        SELECT 
-            c.contract_id,
-            r.renewal_id,
-            c.contract_type,
-            c.therapeutic_area,
-            c.vendor_name,
-            c.budget,
-            c.original_expiry_date,
-            c.status,
-            c.defer_until,
-            c.defer_count,
-            c.created_at
-        FROM contracts c
-        LEFT JOIN renewals r ON c.contract_id = r.contract_id
-        ORDER BY c.created_at DESC
-    """
-  df_contracts = run_query(queue_query)
+st.divider()
 
-  if not df_contracts.empty:
-    total_count = len(df_contracts)
-    type_counts = df_contracts["contract_type"].value_counts().to_dict()
-    completed_count = len(df_contracts[df_contracts["status"] == "COMPLETED"])
-    pending_rework = len(
-        df_contracts[df_contracts["status"] == "REVIEW_REJECTED"]
-    )
+tab_manager, tab_legal, tab_portfolio, tab_audit = st.tabs([
+    "👔 Gate #1: Site Manager 30-Day Scan", 
+    "⚖️ Gate #2: Legal Review Queue", 
+    "📋 Full Portfolio View", 
+    "📜 System Audit Trail"
+])
 
-    col1, col2, col3, col4 = st.columns(4)
-    col1.metric("Total Contracts", total_count)
-    col2.metric("Executed / Completed", completed_count)
-    col3.metric(
-        "Active / Pending",
-        total_count - completed_count,
-        help=f"Type breakdown: {type_counts}",
-    )
-    col4.metric("Pending Rework / Rejected", pending_rework)
+with tab_manager:
+    st.subheader("Site Manager Scan: Contracts Expiring in Next 30 Days")
+    st.markdown("Contracts picked up automatically by the 30-day expiry scan engine (excluding active defers).")
+    
+    # Filter out active defers where defer_until is still in the future
+    active_mgr_df = expiring_30_days[
+        expiring_30_days["defer_until"].isna() | 
+        (expiring_30_days["defer_until"] <= now_str)
+    ]
+    
+    if active_mgr_df.empty:
+        st.info("No contracts currently in the 30-day manager review window.")
+    else:
+        st.dataframe(active_mgr_df[["contract_id", "site_name", "therapeutic_area", "original_expiry_date", "status", "defer_count", "budget"]], use_container_width=True)
+        
+        selected_mgr_id = st.selectbox("Select Contract for Action", active_mgr_df["contract_id"].tolist(), key="mgr_select")
+        row_mgr = df[df["contract_id"] == selected_mgr_id].iloc[0]
+        
+        c1, c2 = st.columns([2, 1])
+        with c1:
+            st.markdown(f"**Site:** {row_mgr['site_name']} | **PI:** {row_mgr['pi_name']}")
+            st.markdown(f"**Current Status:** `{row_mgr['status']}` | **Deferrals Used:** {row_mgr['defer_count']} / 2 max")
+        with c2:
+            if st.button("Approve & Send to Legal (Gate #1)", type="primary", key="btn_mgr_app"):
+                renewal_id, doc_path = create_renewal_record(selected_mgr_id)
+                update_contract_status(selected_mgr_id, "PENDING_LEGAL_APPROVAL", renewal_id=renewal_id)
+                log_action(selected_mgr_id, row_mgr['manager_email'], "MANAGER_APPROVE", f"Manager approved. Generated renewal ID {renewal_id}.")
+                st.success(f"Sent {selected_mgr_id} to Legal Review queue with Renewal ID {renewal_id}!")
+                st.rerun()
 
-    st.divider()
-    st.subheader("📋 Master Contract Queue")
-    selected_status = st.multiselect(
-        "Filter Status",
-        options=df_contracts["status"].unique().tolist(),
-        default=df_contracts["status"].unique().tolist(),
-    )
-    filtered_df = df_contracts[df_contracts["status"].isin(selected_status)]
-    st.dataframe(filtered_df, use_container_width=True)
-  else:
-    st.info("No contracts found in database.")
-
-
-# =========================================================
-# PAGE 2: MANAGER EXPIRY SCANNER (HITL #1)
-# =========================================================
-elif page == "2. Manager Expiry Scanner":
-  st.title("🔍 Manager Action Center (HITL Gate #1)")
-  st.caption("Scan expiring contracts and execute Manager decisions.")
-
-  col_filter1, col_filter2 = st.columns(2)
-  with col_filter1:
-    filter_type = st.selectbox(
-        "Contract Type", ["All"] + config.list_contract_types()
-    )
-  with col_filter2:
-    filter_ta = st.selectbox(
-        "Therapeutic Area", ["All", "ONCOLOGY", "CARDIOLOGY", "NEUROLOGY"]
-    )
-
-  if st.button("⚡ Trigger Expiry Scan", type="primary"):
-    st.session_state.scanned = ContractDB.get_expiring_contracts(
-        filter_type, filter_ta
-    )
-
-  scanned = st.session_state.get("scanned", None)
-
-  if scanned is not None:
-    st.markdown(f"### Found **{len(scanned)}** Contract(s) Needing Action")
-
-    for c in scanned:
-      c_id = c["contract_id"]
-      c_type = c.get("contract_type", "CTA")
-      ta = c.get("therapeutic_area", "General")
-
-      with st.expander(
-          f"📄 {c_id} | {c_type} | {ta} | Expires: {c.get('original_expiry_date')}",
-          expanded=True,
-      ):
-        st.write(f"**Current Status:** `{c.get('status')}`")
-        act_col1, act_col2, act_col3 = st.columns(3)
-
-        thread_config = {"configurable": {"thread_id": f"thread_{c_id}"}}
-
-        # Defer Option
-        with act_col1:
-          if st.button(f"⏸️ Defer (1 Week)", key=f"def_{c_id}"):
-            ContractDB.defer_contract(c_id)
-            try:
-              app_workflow.invoke(
-                  {
-                      "contract_id": c_id,
-                      "contract_type": c_type,
-                      "therapeutic_area": ta,
-                      "action": "defer",
-                  },
-                  config=thread_config,
-              )
-            except Exception:
-              pass
-
-            if "scanned" in st.session_state and st.session_state.scanned:
-              st.session_state.scanned = [
-                  x
-                  for x in st.session_state.scanned
-                  if x.get("contract_id") != c_id
-              ]
-
-            st.warning(f"Contract {c_id} deferred.")
-            st.rerun()
-
-        # Manager Approval
-        with act_col2:
-          if st.button(f"✅ Manager Approve", key=f"app_{c_id}"):
-            # 1. Update DB to PENDING_LEGAL_APPROVAL & create renewal record
-            ContractDB.approve_manager(c_id)
-            ContractDB.create_renewal(
-                c_id, "2027-12-31", f"/docs/drafts/REN-{c_id}.pdf"
-            )
-
-            # 2. Invoke workflow engine
-            try:
-              app_workflow.invoke(
-                  {
-                      "contract_id": c_id,
-                      "contract_type": c_type,
-                      "therapeutic_area": ta,
-                      "action": "approve",
-                  },
-                  config=thread_config,
-              )
-            except Exception:
-              pass
-
-            # 3. Drop approved item from current UI session view
-            if "scanned" in st.session_state and st.session_state.scanned:
-              st.session_state.scanned = [
-                  x
-                  for x in st.session_state.scanned
-                  if x.get("contract_id") != c_id
-              ]
-
-            st.success(f"Approved {c_id}! Moved to Legal Review Center.")
-            st.rerun()
-
-        # Manager Rejection
-        with act_col3:
-          m_reason = st.text_input("Rejection Reason", key=f"m_reason_{c_id}")
-          if st.button(f"❌ Reject (Rework)", key=f"m_rej_{c_id}"):
-            if not m_reason:
-              st.error("Provide a rejection reason.")
+            if row_mgr['defer_count'] < 2:
+                if st.button("Defer 1 Week", key="btn_mgr_def"):
+                    defer_date = (datetime.utcnow() + timedelta(days=7)).strftime("%Y-%m-%d")
+                    update_contract_status(selected_mgr_id, "DEFERRED", defer_until=defer_date, defer_count_increment=True)
+                    log_action(selected_mgr_id, row_mgr['manager_email'], "MANAGER_DEFER", f"Deferred for 1 week until {defer_date}. Count: {row_mgr['defer_count'] + 1}")
+                    st.warning(f"Contract {selected_mgr_id} deferred for 7 days.")
+                    st.rerun()
             else:
-              ContractDB.reject_manager(c_id, m_reason)
-              try:
-                app_workflow.invoke(
-                    {
-                        "contract_id": c_id,
-                        "contract_type": c_type,
-                        "therapeutic_area": ta,
-                        "action": "reject",
-                        "reason": m_reason,
-                    },
-                    config=thread_config,
-                )
-              except Exception:
-                pass
+                st.error("Maximum 2 deferrals reached. Deferral unavailable.")
 
-              if "scanned" in st.session_state and st.session_state.scanned:
-                st.session_state.scanned = [
-                    x
-                    for x in st.session_state.scanned
-                    if x.get("contract_id") != c_id
-                ]
+            reject_reason = st.text_input("Rejection Reason (Required for Rework)", key=f"rej_reason_{selected_mgr_id}")
+            if st.button("Reject & Request Rework", key="btn_mgr_rej"):
+                if not reject_reason:
+                    st.error("Please provide a rejection reason.")
+                else:
+                    update_contract_status(selected_mgr_id, "REVIEW_REJECTED")
+                    log_action(selected_mgr_id, row_mgr['manager_email'], "MANAGER_REJECT", f"Rejected for rework. Reason: {reject_reason}")
+                    st.error("Contract rejected and sent to rework.")
+                    st.rerun()
 
-              st.error(f"Contract {c_id} rejected back to queue.")
-              st.rerun()
+with tab_legal:
+    st.subheader("Gate #2: Legal Counsel Approval Queue")
+    legal_df = df[df["status"] == "PENDING_LEGAL_APPROVAL"]
+    
+    if legal_df.empty:
+        st.info("No contracts currently awaiting legal review.")
+    else:
+        st.dataframe(legal_df[["contract_id", "site_name", "therapeutic_area", "renewal_contract_id", "status"]], use_container_width=True)
+        
+        selected_legal_id = st.selectbox("Select Contract for Legal Sign-off", legal_df["contract_id"].tolist(), key="legal_select")
+        row_legal = df[df["contract_id"] == selected_legal_id].iloc[0]
+        
+        lc1, lc2 = st.columns([2, 1])
+        with lc1:
+            st.markdown(f"**Site:** {row_legal['site_name']}")
+            st.markdown(f"**Renewal ID:** `{row_legal['renewal_contract_id']}`")
+            st.markdown(f"**Document Path:** `{row_legal['document_path']}`")
+        with lc2:
+            if st.button("Finalize Legal Approval & Complete", type="primary", key="btn_legal_app"):
+                update_contract_status(selected_legal_id, "ACTIVE")
+                log_action(selected_legal_id, "legal.counsel@pharma.com", "LEGAL_APPROVE", f"Legal counsel approved renewal {row_legal['renewal_contract_id']}.")
+                st.success(f"Legal approved! Contract {selected_legal_id} status updated to ACTIVE (Completed).")
+                st.rerun()
+            
+            legal_reject_reason = st.text_input("Legal Rejection Reason", key=f"legal_rej_{selected_legal_id}")
+            if st.button("Reject Legal & Send to Rework", key="btn_legal_rej"):
+                if not legal_reject_reason:
+                    st.error("Provide a rejection reason.")
+                else:
+                    update_contract_status(selected_legal_id, "REVIEW_REJECTED")
+                    log_action(selected_legal_id, "legal.counsel@pharma.com", "LEGAL_REJECT", f"Legal rejection: {legal_reject_reason}")
+                    st.error("Sent back to rework queue.")
+                    st.rerun()
 
+with tab_portfolio:
+    st.subheader("Complete Contract Portfolio & Queue Status")
+    st.dataframe(df[["contract_id", "site_name", "therapeutic_area", "original_expiry_date", "status", "renewal_contract_id", "defer_count", "budget"]], use_container_width=True)
 
-# =========================================================
-# PAGE 3: LEGAL APPROVAL CENTER (HITL #2)
-# =========================================================
-elif page == "3. Legal Approval Center":
-  st.title("⚖️ Legal Approval Center (HITL Gate #2)")
-  st.caption("Final review and Salesforce execution.")
-
-  query = """
-        SELECT 
-            c.contract_id, 
-            c.contract_type, 
-            c.therapeutic_area, 
-            c.vendor_name, 
-            c.budget, 
-            c.status,
-            r.renewal_id,
-            r.document_path
-        FROM contracts c
-        LEFT JOIN renewals r ON c.contract_id = r.contract_id
-        WHERE c.status = 'PENDING_LEGAL_APPROVAL'
-    """
-  df_pending = run_query(query)
-
-  if not df_pending.empty:
-    st.dataframe(df_pending, use_container_width=True)
-
-    selected_c_id = st.selectbox(
-        "Select Contract for Legal Finalization",
-        options=df_pending["contract_id"].tolist(),
-    )
-
-    selected_renewal_id = df_pending.loc[
-        df_pending["contract_id"] == selected_c_id, "renewal_id"
-    ].values[0]
-
-    if selected_c_id:
-      col_leg_app, col_leg_rej = st.columns(2)
-      thread_config = {"configurable": {"thread_id": f"thread_{selected_c_id}"}}
-
-      with col_leg_app:
-        if st.button(
-            "🚀 Legal Approve & Push to Salesforce", type="primary"
-        ):
-          if pd.notna(selected_renewal_id):
-            ContractDB.approve_renewal(selected_renewal_id)
-          else:
-            ContractDB.update_contract_status(selected_c_id, "COMPLETED")
-
-          try:
-            app_workflow.invoke({"action": "approve"}, config=thread_config)
-          except Exception:
-            pass
-
-          st.success(
-              f"Contract {selected_c_id} Executed & Pushed to Salesforce!"
-          )
-          st.rerun()
-
-      with col_leg_rej:
-        l_reason = st.text_input("Legal Rejection Reason", key="l_reason")
-        if st.button("❌ Legal Reject"):
-          if not l_reason:
-            st.error("Provide rejection reason.")
-          else:
-            if pd.notna(selected_renewal_id):
-              ContractDB.reject_renewal(selected_renewal_id, l_reason)
-            else:
-              ContractDB.reject_manager(selected_c_id, l_reason)
-
-            try:
-              app_workflow.invoke(
-                  {"action": "reject", "reason": l_reason}, config=thread_config
-              )
-            except Exception:
-              pass
-
-            st.error(f"Contract {selected_c_id} rejected back to rework.")
-            st.rerun()
-  else:
-    st.info("No contracts currently awaiting legal approval.")
-
-
-# =========================================================
-# PAGE 4: AUDIT TRAIL LOG
-# =========================================================
-elif page == "4. Audit Trail Log":
-  st.title("📜 Action Audit Logs")
-  df_logs = run_query("SELECT * FROM action_log ORDER BY action_at DESC")
-  if not df_logs.empty:
-    st.dataframe(df_logs, use_container_width=True)
-  else:
-    st.info("No logs recorded.")
+with tab_audit:
+    st.subheader("System Audit Trail & Action History")
+    if audit_df.empty:
+        st.info("No audit logs recorded yet.")
+    else:
+        st.dataframe(audit_df, use_container_width=True)
